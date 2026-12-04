@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -220,13 +221,16 @@ func TestEmitStreamEvent_FlushesHeldContentOnError(t *testing.T) {
 	)
 }
 
-// A user-requested stop ends the stream without a completion event, and the text
-// generated before it is still the user's content.
+// A user-requested stop opens a bounded window for the cancelled turn's
+// completion; the text generated before the stop is still the user's content
+// and must be flushed before the stop notification.
 func TestHandleAgentEventsForSSE_FlushesHeldContentOnStop(t *testing.T) {
+	// The stop opens a bounded window for the cancelled turn's completion; the
+	// flush assertions below are about ordering, not about how long it waits.
 	h := &Handler{streamManager: &stubStreamManager{events: []interfaces.StreamEvent{
 		{ID: "answer-1", Type: types.ResponseTypeAnswer, Content: "tail ![fig](resource://xifDo7"},
 		{ID: "stop-1", Type: types.ResponseType(event.EventStop), Done: true},
-	}}}
+	}}, stopGrace: 50 * time.Millisecond}
 	c, recorder := newTestGinContext(t, "?resource_urls=public")
 
 	h.handleAgentEventsForSSE(

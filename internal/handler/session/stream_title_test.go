@@ -70,7 +70,7 @@ func TestHandleAgentEventsForSSE_TitleAcrossPolls(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			stream := &titleBatchStream{batches: tt.batches}
-			h := &Handler{streamManager: stream}
+			h := &Handler{streamManager: stream, stopGrace: 50 * time.Millisecond}
 			c, recorder := newTestGinContext(t, "")
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

@@ -4,6 +4,7 @@ import (
 	"context"
 	stderrors "errors"
 	"net/http"
+	"time"
 
 	"github.com/Tencent/WeKnora/internal/agent/hitl"
 	"github.com/Tencent/WeKnora/internal/application/service"
@@ -83,6 +84,10 @@ type Handler struct {
 	background        *service.BackgroundWork
 	// hostModes switches the Lite host approval mode. Nil outside Lite.
 	hostModes HostApprovalModes
+	// stopGrace overrides how long the SSE loop keeps reading after a user
+	// stop, waiting for the cancelled turn's completion event. Zero means
+	// defaultStopCompletionGrace; tests set it short.
+	stopGrace time.Duration
 }
 
 // NewHandler creates a new instance of Handler with all necessary dependencies

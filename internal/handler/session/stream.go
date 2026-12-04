@@ -362,6 +362,23 @@ func (h *Handler) StopSession(c *gin.Context) {
 	})
 }
 
+// defaultStopCompletionGrace bounds how long the SSE loop keeps reading after
+// a user stop. The agent engine publishes its one completion event only after
+// the cancelled run unwinds - which happens after the stop event has already
+// been read - and that completion is the only carrier of the turn's token
+// usage. Closing the response on the stop event therefore drops the usage of
+// every interrupted turn. Bounded so a stuck unwind cannot pin the response.
+const defaultStopCompletionGrace = 5 * time.Second
+
+// stopCompletionGrace returns the grace window this handler applies after a
+// stop. Tests shorten it through Handler.stopGrace.
+func (h *Handler) stopCompletionGrace() time.Duration {
+	if h.stopGrace > 0 {
+		return h.stopGrace
+	}
+	return defaultStopCompletionGrace
+}
+
 // handleAgentEventsForSSE handles agent events for SSE streaming using an existing handler
 // The handler is already subscribed to events and AgentQA is already running
 // This function polls StreamManager and pushes events to SSE, allowing graceful handling of disconnections
@@ -383,6 +400,13 @@ func (h *Handler) handleAgentEventsForSSE(
 	// Titles can arrive many polls before completion. Remember them for the
 	// lifetime of this connection, not just the current event batch.
 	titleReceived := false
+	// A user stop is not the end of this stream: the cancelled turn publishes
+	// its completion - the only event carrying the turn's usage - afterwards.
+	// Keep reading for a bounded window instead of returning on the stop.
+	var (
+		stopped      bool
+		stopDeadline time.Time
+	)
 	log := logger.GetLogger(ctx)
 	// Agent mode releases the sandbox turn lease, and therefore cancels ctx,
 	// before the completion event is published. Polling Redis with that
@@ -407,6 +431,13 @@ func (h *Handler) handleAgentEventsForSSE(
 			c.SSEvent("message", gin.H{"response_type": "heartbeat"})
 			c.Writer.Flush()
 		case <-ticker.C:
+			if stopped && time.Now().After(stopDeadline) {
+				log.Warnf(
+					"Stopped turn published no completion within %s; closing the stream without usage for session=%s, message=%s",
+					h.stopCompletionGrace(), sessionID, assistantMessageID,
+				)
+				return
+			}
 			// Get new events from StreamManager using offset
 			events, newOffset, err := h.streamManager.GetEvents(pollCtx, sessionID, assistantMessageID, lastOffset)
 			if err != nil {
@@ -448,12 +479,38 @@ func (h *Handler) handleAgentEventsForSSE(
 						Done:         true,
 					})
 					c.Writer.Flush()
-					return
+					// The stop frame is not the end of this response: the
+					// cancelled turn still publishes its completion, and that
+					// event is where the usage this turn is billed for lives.
+					// Keep polling inside a bounded window instead of closing
+					// the stream the moment the user stops.
+					if !stopped {
+						stopped = true
+						stopDeadline = time.Now().Add(h.stopCompletionGrace())
+					}
+					continue
+				}
+
+				if stopped && evt.Type != types.ResponseTypeComplete {
+					// After a stop only the terminal completion still matters:
+					// forwarding content here would append text to an answer
+					// the user already stopped.
+					continue
 				}
 
 				// Check for completion event
 				if evt.Type == "complete" {
 					streamCompleted = true
+					if stopped && evt.Usage == nil {
+						// The turn was interrupted before any LLM round had
+						// reported usage, so there is nothing to bill for it.
+						// Kept visible so the share of unbillable stops can be
+						// measured from logs instead of guessed at.
+						log.Warnf(
+							"Stopped turn carries no usage to bill (no LLM round had completed) session=%s, message=%s",
+							sessionID, assistantMessageID,
+						)
+					}
 				}
 
 				// Check for title event
@@ -481,7 +538,7 @@ func (h *Handler) handleAgentEventsForSSE(
 
 			// Check if stream is completed - wait for title event only if needed and not already received
 			if streamCompleted {
-				if waitForTitle && !titleReceived {
+				if waitForTitle && !titleReceived && !stopped {
 					log.Infof("Stream completed for session=%s, message=%s, waiting for title event", sessionID, assistantMessageID)
 					// Wait up to 3 seconds for title event after completion
 					titleTimeout := time.After(3 * time.Second)
