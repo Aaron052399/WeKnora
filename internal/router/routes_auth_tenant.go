@@ -101,8 +101,14 @@ func RegisterTenantRoutes(
 				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.UpdateTenant)
 			g.apiKeyRoute(tenantByID, http.MethodDelete, "",
 				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.DeleteTenant)
-			tenantByID.GET("/api-keys", g.Owner(), handler.ListAPIKeys)
-			tenantByID.POST("/api-keys", g.Owner(), handler.CreateAPIKey)
+			// 颜灵定制（C 路线）：平台 API Key 也能给空间发 key，
+			// 这样「建空间 + 建 space key」可一路用平台 key 完成，
+			// 不需要每用户假账号，也不需要常驻超管 JWT。
+			// 注意：只开 GET/POST；PUT/DELETE 仍走 JWT（吊销属运维动作）。
+			g.apiKeyRoute(tenantByID, http.MethodGet, "/api-keys",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.ListAPIKeys)
+			g.apiKeyRoute(tenantByID, http.MethodPost, "/api-keys",
+				apiKeyPlatform(types.APIKeyCapabilitySystemTenantsManage), g.Owner(), handler.CreateAPIKey)
 			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
 			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
 			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
